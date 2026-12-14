@@ -51,3 +51,7 @@ Send `/start` in a private chat. Run one instance per token. This project uses [
 Tasks and language preferences are stored in SQLite (`tasks.sqlite3` unless `TASK_BOT_DB` is set). Each user has a separate list of up to 500 tasks. Switching languages does not change saved titles. Do not send secrets in tasks or commit the database.
 
 Run local tests with `python -m unittest -v`. No token is required.
+
+## Prototype: Change Impact Lab
+
+[Open the prototype file](prototypes/change-impact.html). Download it and open it in a browser to switch between three fictional changes and preview their affected components, risk, and proposed checks. It is an offline mockup: no real repository scanning, network access, or Telegram integration.

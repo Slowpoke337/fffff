@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Change Impact Lab</title>
+<style>
+:root { color-scheme: dark; --bg:#10151d; --panel:#171f2b; --line:#334153; --muted:#a9b8cb; --ink:#f3f6fa; --accent:#8fe0cc; --warn:#ffd597; }
+* { box-sizing:border-box; }
+body { margin:0; color:var(--ink); background:var(--bg); font:1rem/1.5 system-ui,sans-serif; }
+main { width:min(68rem,100%); margin:auto; padding:2rem clamp(1rem,4vw,2.4rem); }
+header { display:flex; justify-content:space-between; align-items:start; gap:1rem; }
+h1 { margin:.25rem 0; font-size:clamp(2rem,6vw,3.8rem); line-height:1.04; letter-spacing:-.04em; }
+h2 { font-size:1.12rem; margin:.1rem 0 .8rem; }
+p { margin:.7rem 0; }
+small,.muted { color:var(--muted); }
+.tag { display:inline-block; color:var(--accent); background:#203a3b; padding:.22rem .58rem; border-radius:.3rem; font-size:.8rem; }
+.panel { background:var(--panel); border:1px solid var(--line); border-radius:.8rem; padding:1.15rem; min-width:0; }
+.controls { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.65rem; align-items:end; margin:1.6rem 0 1rem; }
+label { display:block; margin-bottom:.3rem; font-size:.87rem; }
+button,select { color:var(--ink); background:#202b3b; border:1px solid #53677e; border-radius:.45rem; padding:.57rem .75rem; min-height:2.7rem; font:inherit; }
+select { width:100%; }
+button { cursor:pointer; }
+button:hover { border-color:var(--accent); }
+button:focus-visible,select:focus-visible { outline:3px solid var(--accent); outline-offset:3px; }
+#load { color:#102724; background:var(--accent); font-weight:700; border-color:var(--accent); }
+#language { flex:none; }
+.summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.8rem; margin:.75rem 0; }
+.metric { color:var(--accent); font-size:1.55rem; font-weight:700; display:block; overflow-wrap:anywhere; }
+.metric.risk { color:var(--warn); }
+.details { display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); gap:.8rem; }
+.route { margin:.65rem 0 0; padding:0; list-style:none; }
+.route li { padding:.65rem .75rem; border-left:3px solid var(--accent); background:#202c3b; border-radius:.25rem; overflow-wrap:anywhere; }
+.route li+li { margin-top:.4rem; }
+.route small { display:block; }
+ul { padding-left:1.2rem; }
+li+li { margin-top:.3rem; }
+code { overflow-wrap:anywhere; color:var(--accent); }
+footer { margin-top:1rem; }
+@media(max-width:620px) { .details { grid-template-columns:1fr; } }
+@media(max-width:420px) { main { padding-top:1rem; } .controls,.summary { grid-template-columns:1fr; } #load { width:100%; } .summary .panel { padding:.6rem .8rem; } }
+</style>
+</head>
+<body>
+<main>
+<header>
+<div><span class="tag" id="badge">Prototype · simulated data</span>
+<h1 id="heading">Change Impact Lab</h1>
+<p class="muted" id="intro">Preview how a code change could ripple across services and tests.</p></div>
+<button id="language" type="button" lang="zh-CN">简体中文</button>
+</header>
+<form class="controls panel" id="scenarioForm">
+<div><label id="scenarioLabel" for="scenario">Sample change</label><select id="scenario">
+<option value="billing">Billing response contract</option><option value="schema">Order migration</option><option value="telemetry">Telemetry label</option>
+</select></div>
+<button type="submit" id="load">Load sample</button>
+</form>
+<section id="report" aria-labelledby="reportTitle">
+<div aria-live="polite">
+<h2 id="reportTitle">Sample report</h2>
+<p id="source"></p>
+<div class="summary">
+<div class="panel"><span class="metric risk" id="risk"></span><small id="riskLabel"></small></div>
+<div class="panel"><span class="metric" id="affected"></span><small id="affectedLabel"></small></div>
+<div class="panel"><span class="metric" id="checks"></span><small id="checksLabel"></small></div>
+</div>
+</div>
+<div class="details">
+<section class="panel"><h2 id="routeTitle"></h2><p class="muted" id="routeCaption"></p><ol class="route" id="route"></ol></section>
+<section class="panel"><h2 id="testTitle"></h2><ul id="tests"></ul><h2 id="reviewTitle"></h2><p class="muted" id="review"></p></section>
+</div>
+</section>
+<footer class="muted" id="notice"></footer>
+<noscript>This offline prototype needs JavaScript. / 此离线原型需要启用 JavaScript。</noscript>
+</main>
+<script>
+"use strict";
+// Fixtures only: no repository access, dependency inference, or network calls.
+const scenarios = {
+  billing: {
+    title: ["Billing response contract", "计费响应契约"],
+    file: "billing/api/response.py",
+    risk: ["High", "高"],
+    route: [
+      ["Billing API", "Source · response field renamed", "源头：响应字段重命名"],
+      ["Checkout Worker", "Direct · reads the old field", "直接：读取旧字段"],
+      ["Order Dashboard", "Indirect · displays worker status", "间接：展示结账服务状态"]
+    ],
+    tests: [
+      ["Billing response contract", "计费响应契约测试"],
+      ["Checkout event integration", "结账事件集成测试"],
+      ["Order status smoke test", "订单状态冒烟测试"]
+    ],
+    review: ["Keep the old field until all consumers can read the new one.", "在所有调用方都能读取新字段之前，保留旧字段。"]
+  },
+  schema: {
+    title: ["Order migration", "订单迁移"],
+    file: "orders/migrations/014_status.sql",
+    risk: ["Medium", "中"],
+    route: [
+      ["Order DB", "Source · adds an optional column", "源头：新增可选列"],
+      ["Order API", "Direct · reads the new column when present", "直接：列存在时读取新字段"],
+      ["Export Worker", "Indirect · writes API data to CSV", "间接：将接口数据写入 CSV"]
+    ],
+    tests: [
+      ["Migration forward and rollback", "迁移与回滚测试"],
+      ["Run old and new application versions together", "新旧应用版本并行测试"]
+    ],
+    review: ["Run the migration in staging first and check rollback on a sample database.", "先在预发布环境运行迁移，再用样本数据库验证回滚。"]
+  },
+  telemetry: {
+    title: ["Telemetry label", "遥测标签"],
+    file: "infra/metrics/labels.yml",
+    risk: ["Low", "低"],
+    route: [
+      ["Metrics Config", "Source · changes one display label", "源头：修改一个显示标签"],
+      ["Service Dashboard", "Direct · displays the label", "直接：显示该标签"]
+    ],
+    tests: [["Dashboard query smoke test", "仪表板查询冒烟测试"]],
+    review: ["Check that alert rules reference the metric ID, not its display label.", "确认告警规则引用的是指标 ID，而不是显示标签。"]
+  }
+};
+const copy = {
+  badge:["Prototype · simulated data","原型 · 模拟数据"],
+  heading:["Change Impact Lab","变更影响分析台"],
+  intro:["Preview how a code change could ripple across services and tests.","预览代码变更可能如何影响多个服务和测试。"],
+  scenarioLabel:["Sample change","示例变更"],
+  load:["Load sample","加载示例"],
+  riskLabel:["Illustrative risk","示例风险"],
+  affectedLabel:["Downstream components","下游组件"],
+  checksLabel:["Suggested checks","建议检查"],
+  routeTitle:["Dependency path","依赖路径"],
+  routeCaption:["Origin first, followed by affected components.","先显示变更源头，再显示受影响的组件。"],
+  testTitle:["Verification plan","验证计划"],
+  reviewTitle:["Reviewer note","审查提示"],
+  notice:["Every result is a predefined fixture. No repository is scanned, nothing is uploaded, and this prototype is not connected to the Telegram bot.","所有结果均为预设数据。不扫描代码仓库，不上传数据，也不连接 Telegram 机器人。"]
+};
+let lang = 0;
+let active = "billing";
+const el = (id) => document.getElementById(id);
+function render() {
+  const data = scenarios[active];
+  document.documentElement.lang = lang ? "zh-CN" : "en";
+  for (const [id, value] of Object.entries(copy)) el(id).textContent = value[lang];
+  el("language").textContent = lang ? "English" : "简体中文";
+  el("language").lang = lang ? "en" : "zh-CN";
+  for (const option of el("scenario").options) option.textContent = scenarios[option.value].title[lang];
+  el("reportTitle").textContent = data.title[lang];
+  const file = document.createElement("code");
+  file.textContent = data.file;
+  el("source").replaceChildren(file);
+  el("risk").textContent = data.risk[lang];
+  el("affected").textContent = String(data.route.length - 1);
+  el("checks").textContent = String(data.tests.length);
+  el("route").replaceChildren(...data.route.map(([name, en, zh]) => {
+    const row = document.createElement("li");
+    const detail = document.createElement("small");
+    detail.textContent = lang ? zh : en;
+    row.append(name, detail);
+    return row;
+  }));
+  el("tests").replaceChildren(...data.tests.map((test) => {
+    const row = document.createElement("li");
+    row.textContent = test[lang];
+    return row;
+  }));
+  el("review").textContent = data.review[lang];
+}
+el("scenarioForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const choice = el("scenario").value;
+  if (Object.hasOwn(scenarios, choice)) active = choice;
+  render();
+});
+el("language").addEventListener("click", () => { lang = 1 - lang; render(); });
+render();
+</script>
+</body>
+</html>
