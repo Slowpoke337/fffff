@@ -1,46 +1,40 @@
-# Task Bot для Telegram
+# Development Task Bot for Telegram
 
-Бот-трекер для технических задач: разложи работу на шаги, свяжи зависимости и проверь, что уже можно делать. Например, выкладка ждёт настройки CI, а настройка CI ждёт готовых тестов. Бот показывает, с чего можно начать, и не даёт закрыть шаг раньше его предпосылок. Он не выполняет задачи за тебя.
+[简体中文](README.zh-CN.md)
 
-**Python 3.10+ без сторонних пакетов.** Каждый пользователь ведёт свой список в личке с ботом. Названия задач сохраняются в локальной SQLite; данные не отправляются в нейросети. Не присылай в задачах пароли или токены.
+Turn a bug or feature into an ordered development checklist. The bot tracks dependencies and shows what can start next; it does not change code or deploy anything itself.
 
-## Быстрый пример
+## Example
+
+In a fresh private chat, send these commands one at a time:
 
 ```text
-/task Написать тесты
-/task Настроить CI
-/task Выложить релиз
-/depends 2 1
-/depends 3 2
+/dev bug Login screen freezes
 /ready
 /done 1
 /ready
 ```
 
-Пример рассчитан на пустой список. Используй номера, которые вернёт бот. Первая команда `/ready` покажет написание тестов, вторая — настройку CI. Если связь поставлена ошибочно, убери её через `/unlink 2 1`.
+A bug workflow starts with reproduction, followed by fixing, regression testing, and release verification. A feature workflow starts with acceptance criteria. Use the actual task IDs the bot returns.
 
-## Команды
-
-| Команда | Что делает |
+| Command | Action |
 | --- | --- |
-| `/task <название>` | Добавляет задачу и возвращает её номер |
-| `/depends 2 1` | Задача #2 ждёт выполнения #1 |
-| `/unlink 2 1` | Убирает эту зависимость |
-| `/tasks [страница]` | Показывает незавершённые задачи, включая заблокированные |
-| `/ready [страница]` | Показывает незавершённые задачи без блокировок |
-| `/done 1` | Отмечает задачу #1 выполненной |
-| `/start`, `/help`, `/ping` | Запуск, справка и проверка связи |
+| `/dev bug <title>` / `/dev feature <title>` | Create four linked development tasks |
+| `/task <title>` | Add one task |
+| `/depends 2 1` / `/unlink 2 1` | Add or remove the dependency of #2 on #1 |
+| `/tasks [page]` / `/ready [page]` | List open or unblocked tasks |
+| `/done 1` | Complete task #1 |
+| `/lang en` / `/lang zh` | English (default) or Simplified Chinese |
+| `/start`, `/help`, `/ping` | Get started, show help, and check availability |
 
-## Запуск
+## Run locally
 
-1. Создай бота через [@BotFather](https://t.me/BotFather) командой `/newbot`.
-2. Скачай репозиторий и открой терминал в его папке.
-3. Передай токен через переменную окружения и запусти бота. Не вставляй настоящий токен в файлы проекта или коммиты.
+Requires **Python 3.10+** and no third-party packages. Create a bot with [@BotFather](https://t.me/BotFather) using `/newbot`, then open a terminal in the project directory. Never commit your token.
 
 **Linux / macOS (Bash):**
 
 ```bash
-read -rsp 'Токен: ' TELEGRAM_BOT_TOKEN; echo
+read -rsp 'Bot token: ' TELEGRAM_BOT_TOKEN; echo
 export TELEGRAM_BOT_TOKEN
 python3 bot.py
 ```
@@ -48,18 +42,12 @@ python3 bot.py
 **Windows (PowerShell 7):**
 
 ```powershell
-$env:TELEGRAM_BOT_TOKEN = Read-Host "Токен" -MaskInput
+$env:TELEGRAM_BOT_TOKEN = Read-Host "Bot token" -MaskInput
 python bot.py
 ```
 
-Открой личку с ботом и отправь `/start`, затем добавь первую задачу. Пока процесс запущен, бот принимает команды через [Telegram Bot API](https://core.telegram.org/bots/api#getupdates). Для одного токена запускай только один экземпляр; если на нём уже настроен webhook, для этого примера проще взять отдельного бота. Остановка: Ctrl+C.
+Send `/start` in a private chat. Run one instance per token. This project uses [long polling](https://core.telegram.org/bots/api#getupdates), not webhooks. Press Ctrl+C to stop.
 
-База по умолчанию называется `tasks.sqlite3`. Чтобы выбрать другой путь, задай `TASK_BOT_DB`. Не добавляй базу в Git.
+Tasks and language preferences are stored in SQLite (`tasks.sqlite3` unless `TASK_BOT_DB` is set). Each user has a separate list of up to 500 tasks. Switching languages does not change saved titles. Do not send secrets in tasks or commit the database.
 
-## Проверки
-
-```bash
-python -m unittest -v
-```
-
-Тесты используют временную базу и подставной Telegram API. Реальный токен не нужен.
+Run local tests with `python -m unittest -v`. No token is required.

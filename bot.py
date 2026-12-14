@@ -1,4 +1,4 @@
-"""Telegram-бот для технических задач."""
+"""Telegram bot for development task tracking."""
 
 import json
 import logging
@@ -9,33 +9,24 @@ from time import sleep
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from i18n import TEXT, translate
 from task_store import TaskError, TaskStore
 
 LOG = logging.getLogger("task_bot")
-HELP = (
-    "Технические задачи:\n"
-    "/task Настроить CI — добавить задачу\n"
-    "/depends 2 1 — задача #2 ждёт выполнения #1\n"
-    "/unlink 2 1 — убрать эту зависимость\n"
-    "/tasks — показать незавершённые задачи\n"
-    "/ready — показать задачи без препятствий\n"
-    "/done 1 — завершить задачу #1\n"
-    "/ping — проверить связь"
-)
-TASK_COMMANDS = {"/task", "/depends", "/unlink", "/tasks", "/ready", "/done"}
+TASK_COMMANDS = {"/task", "/depends", "/unlink", "/tasks", "/ready", "/done", "/dev", "/lang"}
 
 
 class TelegramError(Exception):
     def __init__(self, status=0, retry_after=0):
         self.status = status
         self.retry_after = retry_after
-        super().__init__(f"Ошибка Telegram API: {status or 'соединение'}")
+        super().__init__(f"Telegram API error: {status or 'connection'}")
 
 
 class Telegram:
     def __init__(self, token):
         if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
-            raise ValueError("Укажи токен от @BotFather в TELEGRAM_BOT_TOKEN.")
+            raise ValueError("Set the @BotFather token in TELEGRAM_BOT_TOKEN.")
         self._url = f"https://api.telegram.org/bot{token}/"
 
     def call(self, method, **params):
@@ -65,63 +56,92 @@ class Telegram:
 
 
 def reply_for(text, username, *, store=None, owner=None, source=None):
-    """Распознать команду; задачи обрабатываются только в личке."""
+    """Recognize commands and keep task data in private chats."""
     parts = text.strip().split(maxsplit=1)
     if not parts or not parts[0].startswith("/"):
         return None
     command, sep, target = parts[0].casefold().partition("@")
     if sep and target != username.casefold():
         return None
-    if command == "/start":
-        return "Помогу разбить техническую работу на задачи и понять, что делать дальше.\n\n" + HELP
-    if command == "/help":
-        return HELP
-    if command == "/ping":
-        return "Бот на связи."
-    if command not in TASK_COMMANDS:
+    if command not in TASK_COMMANDS and command not in {"/start", "/help", "/ping"}:
         return None
-    if owner is None:
-        return "Для работы с задачами открой личку с ботом."
+    lang = "en"
+
+    def tr(key, **values):
+        return translate(lang, key, **values)
+
     arg = parts[1] if len(parts) == 2 else ""
     try:
+        if owner is not None and store is not None:
+            lang = store.language(owner)
+        if command == "/start":
+            return tr("intro") + "\n\n" + tr("help")
+        if command == "/help":
+            return tr("help")
+        if command == "/ping":
+            return tr("ping")
+        if owner is None:
+            return tr("private")
+        if command == "/lang":
+            if not arg:
+                return tr("language") + " " + tr("lang_usage")
+            choice = arg.casefold()
+            if choice not in {"en", "zh"}:
+                return tr("lang_usage")
+            store.set_language(owner, choice)
+            lang = choice
+            return tr("language")
+        if command == "/dev":
+            args = arg.split(maxsplit=1)
+            if len(args) != 2 or args[0].casefold() not in {"bug", "feature"}:
+                return tr("dev_example")
+            kind, title = args[0].casefold(), " ".join(args[1].split())
+            if not 1 <= len(title) <= 120:
+                return tr("dev_title_length")
+            steps = TEXT[kind + "_steps"][lang == "zh"]
+            rows = store.add_plan(owner, [f"{step}: {title}" for step in steps], source)
+            return tr("created", count=len(rows), steps="\n".join(f"#{n} {step}" for n, step in rows))
         if command == "/task":
             task = store.add(owner, arg, source)
-            return f"Задача #{task} добавлена."
+            return tr("added", task=task)
         if command in {"/ready", "/tasks"}:
             if arg and (not re.fullmatch(r"[1-9][0-9]?", arg) or int(arg) > 50):
-                return f"Пример: {command} 2"
+                return tr("example", command=command + " 2")
             page = int(arg) if arg else 1
             rows, more = store.current(owner, ready=command == "/ready", page=page)
-            if not rows and page > 1:
-                return "На этой странице задач нет."
             if not rows:
-                return "Пока нет задач без препятствий." if command == "/ready" else "Нет незавершённых задач."
+                return tr("empty_page" if page > 1 else "empty_ready" if command == "/ready" else "empty_tasks")
             lines = [
-                f"#{task} {title}" + (f" (ждёт #{blocker})" if blocker is not None else "")
+                f"#{task} {title}" + (tr("waiting", blocker=blocker) if blocker is not None else "")
                 for task, title, blocker in rows
             ]
             if more:
-                lines.append(f"Следующая страница: {command} {page + 1}")
+                lines.append(tr("next_page", command=f"{command} {page + 1}"))
             return "\n".join(lines)
         ids = arg.split()
         count = 1 if command == "/done" else 2
         if len(ids) != count or any(not re.fullmatch(r"[1-9][0-9]{0,2}", x) for x in ids):
-            return f"Пример: {command} " + ("1" if count == 1 else "2 1")
+            return tr("example", command=command + (" 1" if count == 1 else " 2 1"))
         task = int(ids[0])
         if command == "/done":
             store.done(owner, task)
-            return f"Задача #{task} завершена."
+            return tr("done", task=task)
         prerequisite = int(ids[1])
         if command == "/unlink":
             store.unbind(owner, task, prerequisite)
-            return f"Зависимость #{task} от #{prerequisite} убрана."
+            return tr("unlinked", task=task, pre=prerequisite)
         store.depend(owner, task, prerequisite)
-        return f"Задача #{task} зависит от #{prerequisite}."
+        return tr("linked", task=task, pre=prerequisite)
     except TaskError as exc:
-        return str(exc)
+        values = exc.values.copy()
+        if exc.key == "blockers":
+            remaining = values.pop("remaining")
+            values["extra"] = tr("extra", count=remaining) if remaining else ""
+        return tr(exc.key, **values)
     except sqlite3.Error:
-        LOG.warning("Хранилище задач недоступно.")
-        return "Не удалось открыть хранилище задач. Попробуй позже."
+        LOG.warning("Task storage is unavailable.")
+        return tr("store_error")
+
 
 def poll_once(api, username, store, offset=None):
     updates = api.call(
@@ -140,8 +160,8 @@ def poll_once(api, username, store, offset=None):
             except TelegramError as exc:
                 if exc.status in (401, 409, 429):
                     raise
-                # Не повторяем отправку автоматически: запрос мог пройти до обрыва.
-                LOG.warning("Не удалось подтвердить отправку ответа (%s).", exc)
+                # Do not retry ambiguous sends: Telegram may have accepted the reply.
+                LOG.warning("Could not confirm reply delivery (%s).", exc)
     return offset
 
 
@@ -156,9 +176,9 @@ def main():
     try:
         store = TaskStore(os.environ.get("TASK_BOT_DB", "tasks.sqlite3"))
     except sqlite3.Error:
-        LOG.error("Не удалось открыть базу задач. Проверь путь и права записи.")
+        LOG.error("Cannot open task database. Check its path and write permissions.")
         return 1
-    LOG.info("Бот запущен. Для остановки нажми Ctrl+C.")
+    LOG.info("Bot online. Press Ctrl+C to stop.")
     offset = None
     try:
         while True:
@@ -166,12 +186,12 @@ def main():
                 offset = poll_once(api, username, store, offset)
             except TelegramError as exc:
                 if exc.status in (401, 409):
-                    LOG.error("%s. Проверь токен, webhook и другие запуски бота.", exc)
+                    LOG.error("%s. Check the token, webhook, and any other running instances.", exc)
                     return 1
-                LOG.warning("%s. Повторяю опрос.", exc)
+                LOG.warning("%s. Retrying polling.", exc)
                 sleep(max(2, exc.retry_after))
     except KeyboardInterrupt:
-        LOG.info("Бот остановлен.")
+        LOG.info("Bot stopped.")
     return 0
 
 

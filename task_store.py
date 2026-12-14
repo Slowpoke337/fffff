@@ -1,9 +1,13 @@
-"""Хранилище задач и зависимостей без внешних сервисов."""
+"""SQLite storage for tasks, dependencies, and language preferences."""
 
 from contextlib import contextmanager, closing
 import sqlite3
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS language_preferences (
+    owner INTEGER PRIMARY KEY,
+    language TEXT NOT NULL CHECK (language IN ('en', 'zh'))
+);
 CREATE TABLE IF NOT EXISTS tasks (
     owner INTEGER NOT NULL,
     id INTEGER NOT NULL,
@@ -32,7 +36,12 @@ ORDER BY d.prerequisite
 
 
 class TaskError(ValueError):
-    """Сообщение об ошибке, которое можно показать пользователю."""
+    """Carry a translation key and its interpolation arguments."""
+
+    def __init__(self, key, **values):
+        super().__init__(key)
+        self.key = key
+        self.values = values
 
 
 class TaskStore:
@@ -55,13 +64,13 @@ class TaskStore:
             "SELECT done FROM tasks WHERE owner = ? AND id = ?", (owner, task)
         ).fetchone()
         if row is None:
-            raise TaskError(f"Задача #{task} не найдена.")
+            raise TaskError("missing", task=task)
         return bool(row[0])
 
     def add(self, owner, title, source=None):
         title = " ".join(title.split())
         if not title or len(title) > 160:
-            raise TaskError("Напиши задачу длиной от 1 до 160 символов.")
+            raise TaskError("title_length")
         with self.session(write=True) as db:
             if source is not None:
                 saved = db.execute(
@@ -73,16 +82,53 @@ class TaskStore:
                 "SELECT COALESCE(MAX(id), 0) + 1 FROM tasks WHERE owner = ?", (owner,)
             ).fetchone()[0]
             if task > 500:
-                raise TaskError("В этой версии можно сохранить не больше 500 задач.")
+                raise TaskError("task_limit")
             db.execute(
                 "INSERT INTO tasks(owner,id,title,source) VALUES (?,?,?,?)", (owner, task, title, source)
             )
             return task
 
+    def language(self, owner):
+        with self.session() as db:
+            row = db.execute("SELECT language FROM language_preferences WHERE owner = ?", (owner,)).fetchone()
+        return row[0] if row else "en"
+
+    def set_language(self, owner, lang):
+        with self.session(write=True) as db:
+            db.execute("INSERT OR REPLACE INTO language_preferences VALUES (?, ?)", (owner, lang))
+
+    def add_plan(self, owner, titles, source=None):
+        """Create a linear workflow in one transaction, including all dependencies."""
+        with self.session(write=True) as db:
+            if source is not None:
+                saved = db.execute(
+                    "SELECT id FROM tasks WHERE owner = ? AND source = ?", (owner, source)
+                ).fetchone()
+                if saved:
+                    return db.execute(
+                        "SELECT id, title FROM tasks WHERE owner = ? AND id >= ? AND id < ? ORDER BY id",
+                        (owner, saved[0], saved[0] + len(titles)),
+                    ).fetchall()
+            first = db.execute(
+                "SELECT COALESCE(MAX(id), 0) + 1 FROM tasks WHERE owner = ?", (owner,)
+            ).fetchone()[0]
+            rows = list(enumerate(titles, first))
+            if rows[-1][0] > 500:
+                raise TaskError("task_limit")
+            db.executemany(
+                "INSERT INTO tasks(owner,id,title,source) VALUES (?,?,?,?)",
+                ((owner, task, title, source if task == first else None) for task, title in rows),
+            )
+            db.executemany(
+                "INSERT INTO dependencies VALUES (?, ?, ?)",
+                ((owner, task, task - 1) for task, _ in rows[1:]),
+            )
+            return rows
+
     def depend(self, owner, task, prerequisite):
         with self.session(write=True) as db:
             if self._get(db, owner, task):
-                raise TaskError("Нельзя менять зависимости выполненной задачи.")
+                raise TaskError("closed")
             self._get(db, owner, prerequisite)
             cycle = db.execute(
                 """WITH RECURSIVE needed(id) AS (
@@ -95,7 +141,7 @@ class TaskStore:
                 (prerequisite, owner, task),
             ).fetchone()
             if cycle:
-                raise TaskError("Эта связь создаст замкнутый круг зависимостей.")
+                raise TaskError("cycle")
             db.execute(
                 "INSERT OR IGNORE INTO dependencies VALUES (?, ?, ?)", (owner, task, prerequisite)
             )
@@ -103,13 +149,13 @@ class TaskStore:
     def unbind(self, owner, task, prerequisite):
         with self.session(write=True) as db:
             if self._get(db, owner, task):
-                raise TaskError("Нельзя менять зависимости выполненной задачи.")
+                raise TaskError("closed")
             row = db.execute(
                 "DELETE FROM dependencies WHERE owner = ? AND task = ? AND prerequisite = ?",
                 (owner, task, prerequisite),
             )
             if row.rowcount == 0:
-                raise TaskError("У этой задачи нет такой зависимости.")
+                raise TaskError("no_dependency")
 
     def done(self, owner, task):
         with self.session(write=True) as db:
@@ -118,12 +164,11 @@ class TaskStore:
             blockers = [row[0] for row in db.execute(BLOCKERS, (owner, task))]
             if blockers:
                 first = ", ".join(f"#{n}" for n in blockers[:8])
-                extra = f" и ещё {len(blockers) - 8}" if len(blockers) > 8 else ""
-                raise TaskError(f"Сначала завершить: {first}{extra}.")
+                raise TaskError("blockers", tasks=first, remaining=max(0, len(blockers) - 8))
             db.execute("UPDATE tasks SET done = 1 WHERE owner = ? AND id = ?", (owner, task))
 
     def current(self, owner, *, ready=False, page=1):
-        """До 10 активных задач, их первое препятствие и признак продолжения."""
+        """Return up to ten open tasks, with their first blocker and pagination flag."""
         with self.session() as db:
             rows = db.execute(
                 """WITH active AS (
