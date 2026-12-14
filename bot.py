@@ -1,22 +1,28 @@
-"""Минимальный Telegram-бот на стандартной библиотеке Python."""
+"""Telegram-бот для технических задач."""
 
 import json
 import logging
 import os
 import re
-import secrets
+import sqlite3
 from time import sleep
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-LOG = logging.getLogger("telegram_starter")
+from task_store import TaskError, TaskStore
+
+LOG = logging.getLogger("task_bot")
 HELP = (
-    "Команды:\n"
-    "/start — приветствие\n"
-    "/help — список команд\n"
-    "/ping — проверить, что бот на связи\n"
-    "/roll — бросить кубик (или /roll 20 для 20 граней)"
+    "Технические задачи:\n"
+    "/task Настроить CI — добавить задачу\n"
+    "/depends 2 1 — задача #2 ждёт выполнения #1\n"
+    "/unlink 2 1 — убрать эту зависимость\n"
+    "/tasks — показать незавершённые задачи\n"
+    "/ready — показать задачи без препятствий\n"
+    "/done 1 — завершить задачу #1\n"
+    "/ping — проверить связь"
 )
+TASK_COMMANDS = {"/task", "/depends", "/unlink", "/tasks", "/ready", "/done"}
 
 
 class TelegramError(Exception):
@@ -58,8 +64,8 @@ class Telegram:
         return payload["result"]
 
 
-def reply_for(text, username, randbelow=secrets.randbelow):
-    """Вернуть ответ на команду или None для остальных сообщений."""
+def reply_for(text, username, *, store=None, owner=None, source=None):
+    """Распознать команду; задачи обрабатываются только в личке."""
     parts = text.strip().split(maxsplit=1)
     if not parts or not parts[0].startswith("/"):
         return None
@@ -67,28 +73,67 @@ def reply_for(text, username, randbelow=secrets.randbelow):
     if sep and target != username.casefold():
         return None
     if command == "/start":
-        return "Привет! Я простой Telegram-бот. Вот что я умею:\n\n" + HELP
+        return "Помогу разбить техническую работу на задачи и понять, что делать дальше.\n\n" + HELP
     if command == "/help":
         return HELP
     if command == "/ping":
-        return "Понг!"
-    if command == "/roll":
-        arg = parts[1] if len(parts) == 2 else "6"
-        if not re.fullmatch(r"[0-9]{1,3}", arg) or not 2 <= int(arg) <= 100:
-            return "Укажи число граней от 2 до 100. Например: /roll 20"
-        faces = int(arg)
-        return f"🎲 d{faces}: {randbelow(faces) + 1}"
-    return None
+        return "Бот на связи."
+    if command not in TASK_COMMANDS:
+        return None
+    if owner is None:
+        return "Для работы с задачами открой личку с ботом."
+    arg = parts[1] if len(parts) == 2 else ""
+    try:
+        if command == "/task":
+            task = store.add(owner, arg, source)
+            return f"Задача #{task} добавлена."
+        if command in {"/ready", "/tasks"}:
+            if arg and (not re.fullmatch(r"[1-9][0-9]?", arg) or int(arg) > 50):
+                return f"Пример: {command} 2"
+            page = int(arg) if arg else 1
+            rows, more = store.current(owner, ready=command == "/ready", page=page)
+            if not rows and page > 1:
+                return "На этой странице задач нет."
+            if not rows:
+                return "Пока нет задач без препятствий." if command == "/ready" else "Нет незавершённых задач."
+            lines = [
+                f"#{task} {title}" + (f" (ждёт #{blocker})" if blocker is not None else "")
+                for task, title, blocker in rows
+            ]
+            if more:
+                lines.append(f"Следующая страница: {command} {page + 1}")
+            return "\n".join(lines)
+        ids = arg.split()
+        count = 1 if command == "/done" else 2
+        if len(ids) != count or any(not re.fullmatch(r"[1-9][0-9]{0,2}", x) for x in ids):
+            return f"Пример: {command} " + ("1" if count == 1 else "2 1")
+        task = int(ids[0])
+        if command == "/done":
+            store.done(owner, task)
+            return f"Задача #{task} завершена."
+        prerequisite = int(ids[1])
+        if command == "/unlink":
+            store.unbind(owner, task, prerequisite)
+            return f"Зависимость #{task} от #{prerequisite} убрана."
+        store.depend(owner, task, prerequisite)
+        return f"Задача #{task} зависит от #{prerequisite}."
+    except TaskError as exc:
+        return str(exc)
+    except sqlite3.Error:
+        LOG.warning("Хранилище задач недоступно.")
+        return "Не удалось открыть хранилище задач. Попробуй позже."
 
-
-def poll_once(api, username, offset=None):
+def poll_once(api, username, store, offset=None):
     updates = api.call(
         "getUpdates", offset=offset, timeout=25, allowed_updates=["message"]
     )
     for update in updates:
         offset = update["update_id"] + 1
         message = update.get("message", {})
-        answer = reply_for(message.get("text") or "", username)
+        chat = message.get("chat", {})
+        owner = chat["id"] if chat.get("type") == "private" else None
+        answer = reply_for(message.get("text") or "", username, store=store,
+                           owner=owner, source=update["update_id"])
         if answer is not None:
             try:
                 api.call("sendMessage", chat_id=message["chat"]["id"], text=answer)
@@ -108,12 +153,17 @@ def main():
     except (ValueError, TelegramError) as exc:
         LOG.error("%s", exc)
         return 1
+    try:
+        store = TaskStore(os.environ.get("TASK_BOT_DB", "tasks.sqlite3"))
+    except sqlite3.Error:
+        LOG.error("Не удалось открыть базу задач. Проверь путь и права записи.")
+        return 1
     LOG.info("Бот запущен. Для остановки нажми Ctrl+C.")
     offset = None
     try:
         while True:
             try:
-                offset = poll_once(api, username, offset)
+                offset = poll_once(api, username, store, offset)
             except TelegramError as exc:
                 if exc.status in (401, 409):
                     LOG.error("%s. Проверь токен, webhook и другие запуски бота.", exc)
