@@ -1,0 +1,12 @@
+{
+  "expo": {
+    "name": "Dev Task Board",
+    "slug": "dev-task-board",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true
+    }
+  }
+}

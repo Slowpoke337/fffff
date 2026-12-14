@@ -55,3 +55,7 @@ Run local tests with `python -m unittest -v`. No token is required.
 ## Prototype: Change Impact Lab
 
 [Open the prototype file](prototypes/change-impact.html). Download it and open it in a browser to switch between three fictional changes and preview their affected components, risk, and proposed checks. It is an offline mockup: no real repository scanning, network access, or Telegram integration.
+
+## Mobile prototype
+
+[Open the mobile starter](mobile/README.md) for a bilingual task board with demo dependencies. It runs separately from the Telegram bot.

@@ -54,3 +54,7 @@ python bot.py
 ## 原型：变更影响分析台
 
 [下载原型文件](prototypes/change-impact.html)，在浏览器中打开。可切换三个虚构变更，查看预设的受影响组件、风险和建议检查。此原型可离线运行，不扫描真实仓库，不访问网络，也不连接 Telegram。
+
+## 移动端原型
+
+[查看移动端项目](mobile/README.zh-CN.md)。原型提供双语任务面板和示例依赖，独立于 Telegram 机器人运行。
